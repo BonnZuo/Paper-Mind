@@ -1,11 +1,18 @@
+import json
 import os
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from typing import Optional
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 
-DIFY_API_KEY = os.getenv("DIFY_API_KEY", "app-hNH5mbXo0AFVALOx35zDvVgd")
-DIFY_CHAT_URL = "http://localhost/v1/chat-messages"
-DIFY_FILES_URL = "http://localhost/v1/files/upload"
+load_dotenv()
+
+COZE_API_TOKEN = os.getenv("COZE_API_TOKEN", "")
+COZE_FILE_UPLOAD_URL = "https://api.coze.cn/v1/files/upload"
+COZE_WORKFLOW_RUN_URL = "https://api.coze.cn/v1/workflow/run"
+WORKFLOW_ID = "7638916426510876699"
 
 app = FastAPI()
 
@@ -21,83 +28,96 @@ app.add_middleware(
 @app.post("/api/chat")
 async def chat(
     user_input: str = Form(...),
-    files: list[UploadFile] = File(default=[]),
+    file: Optional[UploadFile] = File(None),
 ):
-    file_objs = []
+    if not COZE_API_TOKEN:
+        raise HTTPException(status_code=500, detail="COZE_API_TOKEN 未配置，请检查 .env 文件")
 
-    # If no files uploaded, create a default placeholder
-    if not files:
-        DEFAULT_CONTENT = ("这是一个 PaperMind 学术智能体的占位文档。"
-                          "PaperMind 可以帮助你分析论文、总结知识点、解释概念。"
-                          "请告诉我你需要什么帮助。").encode("utf-8")
-        files = [("placeholder.md", DEFAULT_CONTENT, "text/markdown")]
+    headers_auth = {"Authorization": f"Bearer {COZE_API_TOKEN}"}
+    file_id: Optional[str] = None
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        # Upload files to Dify
-        for f in files:
-            if isinstance(f, tuple):
-                filename, content, mime = f
-            else:
-                content = await f.read()
-                filename = f.filename or "upload"
-                mime = f.content_type or "application/octet-stream"
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        # Step 1: Upload file to Coze if provided
+        if file is not None and file.filename:
+            content = await file.read()
             try:
                 upload_resp = await client.post(
-                    DIFY_FILES_URL,
-                    data={"user": "abc-123"},
-                    files={"file": (filename, content, mime)},
-                    headers={"Authorization": f"Bearer {DIFY_API_KEY}"},
+                    COZE_FILE_UPLOAD_URL,
+                    headers=headers_auth,
+                    files={"file": (file.filename, content, file.content_type or "application/octet-stream")},
                 )
                 upload_resp.raise_for_status()
-                file_id = upload_resp.json()["id"]
-                file_objs.append({
-                    "transfer_method": "local_file",
-                    "upload_file_id": file_id,
-                    "type": "document",
-                })
+                upload_data = upload_resp.json()
+                file_id = upload_data["data"]["id"]
             except httpx.HTTPStatusError as e:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"文件上传失败: {e.response.status_code}",
-                )
+                detail = f"Coze 文件上传失败: {e.response.status_code}"
+                try:
+                    detail = e.response.json().get("msg", detail)
+                except Exception:
+                    pass
+                raise HTTPException(status_code=502, detail=detail)
+            except (KeyError, TypeError):
+                raise HTTPException(status_code=502, detail="Coze 文件上传响应结构异常")
 
-        # Build chat-messages payload
-        payload: dict = {
-            "inputs": {
-                "query1": user_input,
-            },
-            "query": user_input,
-            "response_mode": "blocking",
-            "user": "abc-123",
-            "conversation_id": "",
-        }
-        if file_objs:
-            payload["inputs"]["files1"] = file_objs
-            payload["files"] = file_objs
+        # Step 2: Run Coze workflow
+        parameters: dict = {"input": user_input}
+        if file_id:
+            parameters["files"] = [{"id": file_id}]
 
-        headers = {
-            "Authorization": f"Bearer {DIFY_API_KEY}",
-            "Content-Type": "application/json",
+        payload = {
+            "workflow_id": WORKFLOW_ID,
+            "parameters": parameters,
         }
+        headers_json = {**headers_auth, "Content-Type": "application/json"}
 
         try:
-            response = await client.post(DIFY_CHAT_URL, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+            wf_resp = await client.post(
+                COZE_WORKFLOW_RUN_URL,
+                json=payload,
+                headers=headers_json,
+            )
+            wf_resp.raise_for_status()
+            wf_data = wf_resp.json()
         except httpx.ConnectError:
-            raise HTTPException(status_code=502, detail="Dify 服务不可达")
+            raise HTTPException(status_code=502, detail="Coze API 不可达")
         except httpx.TimeoutException:
-            raise HTTPException(status_code=504, detail="Dify 请求超时")
+            raise HTTPException(status_code=504, detail="Coze API 请求超时")
         except httpx.HTTPStatusError as e:
-            detail = f"Dify API 返回错误: {e.response.status_code}"
+            detail = f"Coze API 错误: {e.response.status_code}"
             try:
-                err_body = e.response.json()
-                dify_msg = err_body.get("message", "")
-                if dify_msg:
-                    detail = f"Dify 错误: {dify_msg}"
+                detail = e.response.json().get("msg", detail)
             except Exception:
                 pass
             raise HTTPException(status_code=502, detail=detail)
 
-    answer = data.get("answer", "Chatflow 未返回内容")
-    return {"answer": str(answer), "status": "success"}
+    # Step 3: Check Coze response code and parse output
+    coze_code = wf_data.get("code")
+    if coze_code and coze_code != 0:
+        coze_msg = wf_data.get("msg", "Coze 平台错误")
+        raise HTTPException(status_code=502, detail=f"Coze 工作流执行失败 (code={coze_code}): {coze_msg}")
+
+    try:
+        raw_data = wf_data.get("data")
+        if raw_data is None:
+            output = wf_data.get("output", "工作流未返回内容")
+        elif isinstance(raw_data, str):
+            parsed = json.loads(raw_data)
+            # Try common output field names, fall back to first non-empty value
+            output = (
+                parsed.get("output")
+                or parsed.get("output2")
+                or parsed.get("output1")
+            )
+            if not output:
+                # Take the first non-empty value from any key starting with 'output'
+                for k, v in parsed.items():
+                    if k.startswith("output") and v:
+                        output = v
+                        break
+            output = output or "工作流未返回内容"
+        else:
+            output = str(raw_data.get("output", raw_data))
+    except (json.JSONDecodeError, TypeError):
+        output = str(wf_data.get("data", "工作流返回解析失败"))
+
+    return {"answer": str(output), "status": "success"}

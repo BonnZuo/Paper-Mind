@@ -26,7 +26,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [toast, setToast] = useState(null)
   const [activeHistoryId, setActiveHistoryId] = useState(null)
-  const [attachments, setAttachments] = useState([])
+  const [attachment, setAttachment] = useState(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const fileInputRef = useRef(null)
@@ -58,17 +58,18 @@ export default function App() {
     const msg = text || input.trim()
     if (!msg || loading) return
 
-    const userMessage = { role: 'user', content: msg, files: attachments.map((f) => f.name) }
+    const userMessage = { role: 'user', content: msg }
     setMessages((prev) => [...prev, userMessage])
     setInput('')
     if (!text) setInput('')
-    setAttachments([])
     setLoading(true)
 
     try {
       const formData = new FormData()
       formData.append('user_input', msg)
-      attachments.forEach((f) => formData.append('files', f))
+      if (attachment) {
+        formData.append('file', attachment)
+      }
 
       const res = await fetch(API_URL, {
         method: 'POST',
@@ -83,6 +84,7 @@ export default function App() {
 
       const data = await res.json()
       setMessages((prev) => [...prev, { role: 'ai', content: data.answer }])
+      setAttachment(null)
     } catch (err) {
       showToast(err.message || '请求失败，请稍后重试')
       setMessages((prev) => [
@@ -93,7 +95,7 @@ export default function App() {
       setLoading(false)
       inputRef.current?.focus()
     }
-  }, [input, loading, attachments, showToast])
+  }, [input, loading, attachment, showToast])
 
   const handleKeyDown = useCallback((e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -107,20 +109,18 @@ export default function App() {
   }
 
   const handleFileChange = (e) => {
-    const selected = Array.from(e.target.files || [])
-    setAttachments((prev) => [...prev, ...selected])
+    const file = e.target.files?.[0]
+    if (file) setAttachment(file)
     e.target.value = ''
   }
 
-  const removeAttachment = (index) => {
-    setAttachments((prev) => prev.filter((_, i) => i !== index))
-  }
+  const removeAttachment = () => setAttachment(null)
 
   const newChat = () => {
     setMessages([])
     setActiveHistoryId(null)
     setInput('')
-    setAttachments([])
+    setAttachment(null)
   }
 
   return (
@@ -331,49 +331,30 @@ export default function App() {
         {/* Input bar */}
         <div className={`border-t transition-colors duration-300 ${dark ? 'glass border-gray-800/50' : 'glass-light border-gray-200/50'}`}>
           <div className="max-w-2xl mx-auto px-4 py-3">
-            {/* Attachment tags */}
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {attachments.map((file, i) => (
-                  <span
-                    key={i}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs ${
-                      dark ? 'bg-blue-600/20 text-blue-300' : 'bg-blue-100 text-blue-700'
-                    }`}
-                  >
-                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                      <polyline points="14 2 14 8 20 8" />
-                    </svg>
-                    <span className="truncate max-w-[120px]">{file.name}</span>
-                    <button onClick={() => removeAttachment(i)} className="hover:text-white ml-0.5">
-                      <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                        <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-                  </span>
-                ))}
+            {/* File tag */}
+            {attachment && (
+              <div className="flex mb-2">
+                <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs ${dark ? 'bg-blue-600/20 text-blue-300' : 'bg-blue-100 text-blue-700'}`}>
+                  <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" />
+                  </svg>
+                  <span className="truncate max-w-[140px]">{attachment.name}</span>
+                  <button onClick={removeAttachment} className="hover:text-white ml-0.5">
+                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                  </button>
+                </span>
               </div>
             )}
             <div className="flex items-end gap-2">
               {/* File upload button */}
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleFileChange}
-                multiple
-                accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.pptx,.png,.jpg"
-                className="hidden"
-              />
+              <input type="file" ref={fileInputRef} onChange={handleFileChange} accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.pptx,.png,.jpg" className="hidden" />
               <button
                 onClick={() => fileInputRef.current?.click()}
                 disabled={loading}
                 className={`shrink-0 w-10 h-10 flex items-center justify-center rounded-2xl transition-all duration-200 ${
-                  loading
-                    ? 'bg-gray-800/80 text-gray-600 cursor-not-allowed'
-                    : dark
-                      ? 'bg-gray-800/80 text-gray-400 hover:text-gray-200 hover:bg-gray-700/80'
-                      : 'bg-gray-100/80 text-gray-500 hover:text-gray-700 hover:bg-gray-200/80'
+                  loading ? 'bg-gray-800/80 text-gray-600 cursor-not-allowed'
+                    : dark ? 'bg-gray-800/80 text-gray-400 hover:text-gray-200 hover:bg-gray-700/80'
+                    : 'bg-gray-100/80 text-gray-500 hover:text-gray-700 hover:bg-gray-200/80'
                 }`}
                 title="上传文件"
               >
@@ -388,7 +369,7 @@ export default function App() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={attachments.length > 0 ? "输入问题（可选）..." : "输入消息..."}
+                  placeholder="输入消息..."
                   disabled={loading}
                   rows={1}
                   className={`w-full resize-none rounded-2xl px-4 py-2.5 pr-16 text-sm outline-none transition-all duration-200 ${
@@ -408,9 +389,9 @@ export default function App() {
               </div>
               <button
                 onClick={() => sendMessage()}
-                disabled={loading || (!input.trim() && attachments.length === 0)}
+                disabled={loading || !input.trim()}
                 className={`shrink-0 w-10 h-10 flex items-center justify-center rounded-2xl transition-all duration-200 ${
-                  loading || (!input.trim() && attachments.length === 0)
+                  loading || !input.trim()
                     ? 'bg-gray-800/80 text-gray-600 cursor-not-allowed'
                     : 'bg-gradient-to-r from-blue-600 to-blue-500 text-white hover:from-blue-500 hover:to-blue-400 active:scale-95 shadow-lg shadow-blue-500/20'
                 }`}
@@ -428,7 +409,7 @@ export default function App() {
               </button>
             </div>
             <p className={`text-center text-[10px] mt-1.5 ${dark ? 'text-gray-600' : 'text-gray-400'}`}>
-              Enter 发送 · Shift + Enter 换行 · 支持 PDF / Word / TXT 文件
+              Enter 发送 · Shift + Enter 换行 · 可上传 PDF / Word / TXT
             </p>
           </div>
         </div>
